@@ -24,6 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'speak = aisd_speaking.speak:main',
         ],
     },
 )
