@@ -9,10 +9,13 @@ import os
 import pyaudio
 import wave
 import audioop
+import time
 
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import String
+from std_msgs.msg import String, Bool
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 
 
 THRESHOLD = 500
@@ -24,7 +27,18 @@ class RecordingPublisher(Node):
         super().__init__('recording_publisher')
         self.publisher_ = self.create_publisher(String, 'recording', 10)
         self.listening = False
+        self.speaking = False
+        self.heard_speaker = False
+        # own group so this can run while listen() is busy recording
+        self.speaking_group = MutuallyExclusiveCallbackGroup()
+        self.create_subscription(Bool, 'speaking', self.speaking_callback, 10,
+                                 callback_group=self.speaking_group)
         self.create_timer(1,self.listen) # check once per second
+
+    def speaking_callback(self, msg):
+        self.speaking = msg.data
+        if msg.data:
+            self.heard_speaker = True
 
     def listen(self):
         if self.listening:
@@ -39,6 +53,11 @@ class RecordingPublisher(Node):
         device = find_device(sys.argv)
         rate = 16000
         while 1:
+            # don't record while the robot is talking
+            if self.speaking:
+                time.sleep(0.1)
+                continue
+            self.heard_speaker = False
             current_time = str(self.get_clock().now().nanoseconds)
             audio_file = "{}/{}.wav".format(audio_path, current_time)
 
@@ -47,7 +66,12 @@ class RecordingPublisher(Node):
             except:
                 print("Error recording audio. Check your audio device index.")
                 sys.exit(1)
-        
+
+            # robot talked during this recording, it's our own voice so throw it away
+            if self.heard_speaker:
+                os.remove(audio_file)
+                continue
+
             msg = String()
             msg.data = audio_file
             self.publisher_.publish(msg)
@@ -131,7 +155,14 @@ def record(rate, device):
         elif not silent and not snd_started:
             snd_started = True
 
-        if snd_started and num_silent > 30:
+        # before talking starts only keep the last 5 chunks, not all the waiting noise
+        if not snd_started:
+            r = r[-CHUNK_SIZE * 5:]
+
+        if snd_started and num_silent > 10:
+            break
+        # never record more than 15 seconds of talking
+        if len(r) > rate * 15:
             break
 
     sample_width = p.get_sample_size(FORMAT)
@@ -139,8 +170,9 @@ def record(rate, device):
     stream.close()
     p.terminate()
 
-    r = normalize(r)
+    # trim first, normalize makes the noise loud so trim can't find the quiet parts
     r = trim(r)
+    r = normalize(r)
     r = add_silence(r, 0.5, rate)
     return sample_width, r
 
@@ -206,7 +238,9 @@ def find_device(args):
 def main(args=None):
     rclpy.init(args=args)
     recording_publisher = RecordingPublisher()
-    rclpy.spin(recording_publisher)
+    # more than one thread so speaking_callback still runs during recording
+    executor = MultiThreadedExecutor()
+    rclpy.spin(recording_publisher, executor=executor)
     recording_publisher.destroy_node()
     rclpy.shutdown()
 if __name__ == "__main__":

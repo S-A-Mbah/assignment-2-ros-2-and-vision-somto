@@ -13,6 +13,7 @@ import glob
 import os
 
 import whisper
+import numpy as np
 
 class WordsPublisher(Node):
     def __init__(self):
@@ -22,26 +23,27 @@ class WordsPublisher(Node):
             String,
             'recording',
             self.listener_callback,
-            10)
+            1)  # keep only the newest recording, drop old ones while whisper is busy
         self.subscription  # prevent unused variable warning
 
         self.model = whisper.load_model("base")
 
     def listener_callback(self, msg):
         self.get_logger().info('whisper is analysing: "%s"' % msg.data)
+        # read the wav ourselves instead of whisper starting ffmpeg every time
         audio_file = wave.open(msg.data)
-        fs = audio_file.getframerate()
-        audio_string = audio_file.readframes(-1)
-        audio = [struct.unpack("<h", audio_string[i:i+2])[0]
-                 for i in range(0, len(audio_string), 2)]
+        audio = np.frombuffer(audio_file.readframes(-1), np.int16).astype(np.float32) / 32768.0
+        audio_file.close()
 
         text = String()
-        text.data = self.mystt(fs, msg.data)
+        text.data = self.mystt(None, audio)
+        if text.data == '':
+            return
         self.get_logger().info('I heard: "%s"' % text.data)
         self.publisher_.publish(text)
 
     def mystt(self,fs, audio):
-        transcription = self.model.transcribe(audio,fp16=False, language='English')
+        transcription = self.model.transcribe(audio,fp16=False, language='English', condition_on_previous_text=False)
         self.get_logger().info('transcribe_result is: "%s"' % transcription['text'])
         return transcription['text'].strip()
 

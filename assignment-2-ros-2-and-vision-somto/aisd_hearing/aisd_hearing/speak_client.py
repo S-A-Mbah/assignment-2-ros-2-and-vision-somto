@@ -12,23 +12,39 @@ class SpeakClient(Node):
         while not self.cli.wait_for_service(timeout_sec=1.0):
             self.get_logger().info('service not available, waiting again...')
         self.req = Speak.Request()
+        self.future = None
+        self.waiting = None
         self.subscription = self.create_subscription(
             String,
             'words',
             self.listener_callback,
-            10)
+            1)
         self.subscription  # prevent unused variable warning
 
     def listener_callback(self, msg):
         self.get_logger().info('I heard tgk: "%s"' % msg.data)
-        response = self.send_request('I heard: "%s"' % msg.data)
-        self.get_logger().info('I got tgk: "%s"' % response)
+        # skip empty text and our own "I heard ..." coming back through the mic
+        if msg.data == '' or 'i heard' in msg.data.lower():
+            return
+        text = 'I heard: "%s"' % msg.data
+        if self.future is not None and not self.future.done():
+            # still speaking, only remember the newest words
+            self.waiting = text
+            return
+        self.send_request(text)
 
     def send_request(self, text):
         self.req.words = text
         self.future = self.cli.call_async(self.req)
-        rclpy.spin_until_future_complete(self, self.future)
-        return self.future.result()
+        # don't block inside a callback, get the answer when it arrives
+        self.future.add_done_callback(self.response_callback)
+
+    def response_callback(self, future):
+        self.get_logger().info('I got tgk: "%s"' % future.result())
+        if self.waiting is not None:
+            text = self.waiting
+            self.waiting = None
+            self.send_request(text)
 
 def main(args=None):
 
